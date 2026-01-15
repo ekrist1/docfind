@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 #[cfg(any(feature = "cli", feature = "wasm", test))]
 use std::collections::HashMap;
 
 /// A minimal FSST-compressed vector of UTF-8 strings with random access.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct FsstStrVec {
 	// FSST dictionary we trained (as raw bytes for compact serde)
 	dict_syms: Vec<[u8; 8]>,
@@ -12,6 +13,33 @@ pub struct FsstStrVec {
 	// Concatenated compressed payload and per-item offsets
 	offsets: Vec<u32>, // offsets[i] = start of item i in `data`
 	data: Vec<u8>,
+	// Cached symbols for fast decompressor creation
+	#[serde(skip)]
+	cached_symbols: OnceLock<Vec<fsst::Symbol>>,
+}
+
+impl Clone for FsstStrVec {
+	fn clone(&self) -> Self {
+		Self {
+			dict_syms: self.dict_syms.clone(),
+			dict_lens: self.dict_lens.clone(),
+			offsets: self.offsets.clone(),
+			data: self.data.clone(),
+			cached_symbols: OnceLock::new(),
+		}
+	}
+}
+
+impl std::fmt::Debug for FsstStrVec {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("FsstStrVec")
+			.field("dict_syms", &self.dict_syms)
+			.field("dict_lens", &self.dict_lens)
+			.field("offsets", &self.offsets)
+			.field("data", &self.data)
+			.field("cached_symbols", &"<cached>")
+			.finish()
+	}
 }
 
 impl FsstStrVec {
@@ -46,6 +74,7 @@ impl FsstStrVec {
 			dict_lens: lens,
 			offsets,
 			data,
+			cached_symbols: OnceLock::new(),
 		}
 	}
 
@@ -67,14 +96,14 @@ impl FsstStrVec {
 		};
 		let codes = &self.data[start..end];
 
-		// Rebuild a Decompressor on-demand. (You can cache this in the struct if you
-		// read frequently; it's cheap either way.)
-		let syms: Vec<fsst::Symbol> = self
-			.dict_syms
-			.iter()
-			.map(fsst::Symbol::from_slice)
-			.collect();
-		let decomp = fsst::Decompressor::new(&syms, &self.dict_lens);
+		// Use cached symbols for fast decompressor creation
+		let syms = self.cached_symbols.get_or_init(|| {
+			self.dict_syms
+				.iter()
+				.map(fsst::Symbol::from_slice)
+				.collect()
+		});
+		let decomp = fsst::Decompressor::new(syms, &self.dict_lens);
 
 		let bytes = decomp.decompress(codes);
 		Some(String::from_utf8(bytes).expect("FSST preserves UTF-8 for UTF-8 input"))
