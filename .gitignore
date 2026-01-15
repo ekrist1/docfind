@@ -1,0 +1,9 @@
+target
+pkg
+# Temporary dataset files in scripts directory
+scripts/train.csv
+scripts/test.csv
+scripts/documents.json
+# Python cache
+__pycache__/
+*.pyc
